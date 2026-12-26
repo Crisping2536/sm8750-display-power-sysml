@@ -6,7 +6,7 @@ package DisplayPowerArchitectureAndICD {
      * 严格对齐四层架构与 5 组共轭端口契约，便于与 sm8750-linux-display-power-sysml 直接逐层对照：
      *   Layer 1 (PanelHardwareLayer)       : XN242_P_D_A0024_vid Video Mode LCD + DSC 1.2 + KTZ8868 + CABC
      *   Layer 2 (UserspacePolicyLayer)     : SurfaceFlinger + DisplayModeDirector + QTI HWC/SDM + OPLUS Thermal/Display
-     *   Layer 3 (KernelDisplayDriverLayer) : msm_drm.ko (sde_encoder_phys_vid + sde_core_perf + DPU12 + DualDSI + oplus_display)
+     *   Layer 3 (KernelDisplayDriverLayer) : msm_drm.ko (sde_encoder_phys_vid + sde_core_perf + DPU12 4-LM Quad-Pipe + DualDSI + oplus_display)
      *   Layer 4 (SocPowerInterconnectLayer): ICC/RPMh Voter + LLCC/UIDLE + MDSS GDSC + LPDDR5X Controller
      */
 
@@ -32,7 +32,7 @@ package DisplayPowerArchitectureAndICD {
     }
 
     item def DcsLpControlCmd {
-        doc /* DSI LP 模式下发给面板 DDIC 的开关屏与 CABC（off/ui/still/video）DCS 命令 */
+        doc /* DSI LP 模式下发给面板 DDIC 的开关屏与 CABC（off/ui/still/video）DCS 命令（DFPS 切频无需 DCS 命令） */
     }
 
     item def BacklightBrightnessCmd {
@@ -40,11 +40,11 @@ package DisplayPowerArchitectureAndICD {
     }
 
     item def DpuClockVote {
-        doc /* DPU MDP core_clk 与 DSI PHY/Byte/Pixel 时钟频率投票 */
+        doc /* DPU MDP core_clk（4-LM 120/144 Hz 仅需 ~284/318 MHz -> 落入 337 MHz SVS 档，上限 660 MHz TURBO）与 DSI 时钟投票 */
     }
 
     item def IccBandwidthVote {
-        doc /* 向 Interconnect (qnm_mdp -> qnm_mnoc_hf -> llcc_mc -> ebi) 提交的显示带宽投票 */
+        doc /* 向 Interconnect (qnm_mdp -> qnm_mnoc_hf -> llcc_mc -> ebi) 提交的显示带宽投票（分离 avg_bw 与 peak_bw） */
     }
 
     item def GdscPowerRequest {
@@ -127,15 +127,21 @@ package DisplayPowerArchitectureAndICD {
     }
 
     part def SdeCorePerfAndDpu12 {
-        doc /* DPU 12.0 管线与 sde_core_perf（16 个符号）：依据刷新率与图层实时计算 MDP 时钟、ICC 带宽、UIDLE 与 LLCC 缓存配额 */
+        doc /* DPU 12.0 Quad-Pipe 管线与 sde_core_perf（16 个符号）：4-LM/4-DSC/2-INTF 拓扑使 120/144 Hz 落入 337 MHz SVS 低压档，clock-max-rate=660 MHz (TURBO) */
         attribute dpuHardwareRev : String = "DPU12 (0xc0000000)";
+        attribute displayTopology : String = "4-LM / 4-DSC / 2-INTF (qcom,display-topology = <4 4 2>)";
+        attribute mdpClk120HzCornerMHz : Integer = 337;
+        attribute mdpClk144HzCornerMHz : Integer = 337;
+        attribute mdpMaxOppMHz : Integer = 660;
         attribute uidleSupported : Boolean = true;
         attribute llccPerfUpdateSupported : Boolean = true;
     }
 
     part def DualDsiHostAndPhy {
-        doc /* 双路 4-lane MIPI-DSI 控制器与 7nm PHY（phy 0/1, 1.3626 GHz bitclk, LP11 init, DSC 1.2） */
+        doc /* 双路 4-lane MIPI-DSI 控制器与 7nm PHY（phy 0/1, 1.3626 GHz bitclk, LP11 init, BLLP/EOF low-power, non_burst_sync_event, tx-eot-append） */
         attribute dsiBitclkHz : Integer = 1362553947;
+        attribute bllpPowerMode : Boolean = true;
+        attribute bllpEofPowerMode : Boolean = true;
         port toPanel : DsiLinkPort;
     }
 
@@ -159,9 +165,10 @@ package DisplayPowerArchitectureAndICD {
     /* ==================== Layer 1: Panel Hardware (Physical Shared Baseline) ==================== */
 
     part def Xn242VideoModeDdic {
-        doc /* CSOT XN242_P_D_A0024_vid 面板驱动 IC（DSI Video Mode, 无片上 GRAM, 3392x2400, DSC 1.2 8bpp, 支持 7 档 H/V Porch DFPS 与 4 档 CABC） */
+        doc /* CSOT XN242_P_D_A0024_vid 面板驱动 IC（DSI Video Mode, 无片上 GRAM, 3392x2400, DSC 1.2 8bpp, 7 档零 DCS 命令 H/V Porch DFPS 与 4 档 CABC） */
         attribute panelName : String = "XN242 p d dsc video mode panel";
         attribute hasOnChipGram : Boolean = false;
+        attribute dcsRequiredForDfps : Boolean = false;
         port fromDsi : ~DsiLinkPort;
     }
 

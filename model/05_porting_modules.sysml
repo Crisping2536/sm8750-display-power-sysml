@@ -3,9 +3,9 @@ package AndroidPortingReferenceModules {
      * Module 5: Porting-Oriented Detailed Subsystem Models (Grounded in Tablet Android Files).
      *
      * 以“向 Ubuntu 主线 Linux (drm/msm + panel-novatek-nt36536 + KWin) 移植”为目标，
-     * 对平板 Android 分区实测可读的 4 个核心模块做参数级细化建模：
+     * 对平板 Android 分区实测可读的 4 个核心模块做参数级细化建模（v0.2.1 补充 dtbo_a BLLP/零 DCS 实证及 vendor_boot_a 4-LM/660MHz 拓扑）：
      *   1. XN242_P_D_A0024_vid 7 档 DFPS H/V Porch 时序表（提取自 dtbo_a）
-     *   2. SDE Core Perf / DPU12 带宽与时钟模块（提取自 vendor_dlkm_a/msm_drm.ko + vendor/etc/display/DPU12__.xml）
+     *   2. SDE Core Perf / DPU12 Quad-Pipe (4-LM) 带宽与时钟模块（提取自 vendor_dlkm_a/msm_drm.ko + vendor_boot_a + DPU12__.xml）
      *   3. 温控阶梯降刷与 CABC/KTZ8868 模块（提取自 vendor/etc/display/thermallevel_to_fps.xml + dtbo_a）
      *   4. OPLUS/QTI 用户态控制面与移植接口契约（提取自 odm/etc/init/hw/init.oplus.display.rc + vendor/etc/perf/）
      */
@@ -31,15 +31,21 @@ package AndroidPortingReferenceModules {
     }
 
     part def Xn242DfpsTimingBank {
-        doc /* 提取自 dtbo_a qcom,mdss_dsi_panel_XN242_P_D_A0024_vid 的 7 档完整 DFPS 时序参数 */
+        doc /* 提取自 dtbo_a qcom,mdss_dsi_panel_XN242_P_D_A0024_vid 的 7 档完整 DFPS 时序与链路参数（零私有 DCS 切频命令） */
         attribute updateMode : String = "dfps_immediate_porch_mode_both_hv_porch";
+        attribute displayTopology : String = "4-LM / 4-DSC / 2-INTF (qcom,display-topology = <4 4 2>)";
         attribute dscVersion : String = "1.2 (0x12)";
         attribute dscBpp : Integer = 8;
         attribute dscSliceWidth : Integer = 848;
         attribute dscSliceHeight : Integer = 20;
         attribute cestaHwSleepDisabled : Boolean = true;
+        attribute dcsRequiredForDfps : Boolean = false;
+        attribute bllpPowerMode : Boolean = true;
+        attribute bllpEofPowerMode : Boolean = true;
+        attribute trafficMode : String = "non_burst_sync_event";
+        attribute txEotAppend : Boolean = true;
 
-        /* Family A: 120 / 60 / 30 Hz — 完全相同的 H-porch (50/64/32) 与 VBP (230)，仅扩展 VFP！最适合优先移植到 Linux！ */
+        /* Family A: 120 / 60 / 30 Hz — 完全相同的 H-porch (50/64/32) 与 VBP (230)，仅扩展 VFP（vtotal*fps 恒等 318,960） */
         part mode120Hz : DsiVideoTimingMode {
             attribute :>> fpsHz = 120;
             attribute :>> hfp = 50;
@@ -68,7 +74,7 @@ package AndroidPortingReferenceModules {
             attribute :>> porchFamily = "FamilyA_120_60_30_PureVfp";
         }
 
-        /* Family B: 90 / 50 / 48 Hz — 完全相同的 H-porch (210/160/80) 与 VBP (52)，仅扩展 VFP */
+        /* Family B: 90 / 50 / 48 Hz — 完全相同的 H-porch (210/160/80) 与 VBP (52)，仅扩展 VFP（vtotal*fps 恒等 223,200） */
         part mode90Hz : DsiVideoTimingMode {
             attribute :>> fpsHz = 90;
             attribute :>> hfp = 210;
@@ -97,7 +103,7 @@ package AndroidPortingReferenceModules {
             attribute :>> porchFamily = "FamilyB_90_50_48_PureVfp";
         }
 
-        /* Family C: 144 Hz — 独立紧凑 H/V Porch */
+        /* Family C: 144 Hz — 独立紧凑 H/V Porch（4-LM 下仅需 ~318 MHz -> 337 MHz SVS；Linux 2-LM 需 ~635.96 MHz > 575 MHz 被裁） */
         part mode144Hz : DsiVideoTimingMode {
             attribute :>> fpsHz = 144;
             attribute :>> hfp = 34;
@@ -109,14 +115,15 @@ package AndroidPortingReferenceModules {
         }
     }
 
-    /* ==================== 2. SDE Core Perf & DPU12 Bandwidth Module ==================== */
+    /* ==================== 2. SDE Core Perf & DPU12 Quad-Pipe Module ==================== */
 
     part def SdeCorePerfPortingModule {
         doc /*
-         * 提取自 vendor_dlkm_a/lib/modules/msm_drm.ko (sde_core_perf_* 16 符号, sde_power_* 20 符号, sde_cesta_* 32 符号)
-         * 及 vendor/etc/display/DPU12__.xml。
-         * 移植要点：主线 drm/msm 已具备同源 dpu_core_perf_crtc_update / dpu_core_perf_crtc_release_bw，
-         * 缺失的是 Video Mode 动态降刷触发的带宽重算、UIDLE 空闲降耗与 LLCC 缓存配额更新。
+         * 提取自 vendor_dlkm_a/lib/modules/msm_drm.ko (sde_core_perf_* 16 符号, sde_power_* 20 符号, sde_cesta_* 32 符号)、
+         * vendor_boot_a (qcom,mdss_mdp / qcom,sde_cesta: clock-max-rate = 660 MHz TURBO) 及 vendor/etc/display/DPU12__.xml。
+         * 移植关键发现：
+         *   1. Android 4-LM Quad-Pipe 使 120/144 Hz 分别仅需 ~284/318 MHz -> 落入 337 MHz SVS 低压档；
+         *   2. Video Mode 长 VFP 降刷下必须分离 avg_bw (vdisplay*fps) 与 peak_bw (vtotal*fps)，否则主线 dpu_plane.c 会把 60/30 Hz 锁死在 5.98 GB/s。
          */
         attribute kernelModulePath : String = "vendor_dlkm_a/lib/modules/msm_drm.ko";
         attribute sdeSymbolCount : Integer = 1428;
@@ -125,7 +132,12 @@ package AndroidPortingReferenceModules {
         attribute cestaSymCount : Integer = 32;
         attribute oplusDisplaySymCount : Integer = 193;
         attribute dpuConfigXml : String = "vendor/etc/display/DPU12__.xml";
-        attribute portingFeasibility : String = "High — mainline drm/msm shares DPU12 lineage; prioritize VFP-based mode switch + BW recalculation";
+        attribute quadPipeLmCount : Integer = 4;
+        attribute quadPipe120HzCorner : String = "337 MHz (SVS, req ~284 MHz)";
+        attribute quadPipe144HzCorner : String = "337 MHz (SVS, req ~318 MHz)";
+        attribute mdpMaxClockMHz : Integer = 660;
+        attribute avgVsPeakBwSemantic : String = "Separate avg_bw (vdisplay*fps) from peak_bw (vtotal*fps) for VFP-extended Video Mode";
+        attribute portingFeasibility : String = "High — P0-a verified 6/7 modes; P0-b separates avg_bw/peak_bw to unlock DDR < 1708 MHz";
     }
 
     /* ==================== 3. Thermal FPS & CABC / Backlight Policy Module ==================== */
