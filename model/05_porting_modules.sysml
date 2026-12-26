@@ -137,7 +137,7 @@ package AndroidPortingReferenceModules {
         attribute quadPipe144HzCorner : String = "337 MHz (SVS, req ~318 MHz)";
         attribute mdpMaxClockMHz : Integer = 660;
         attribute avgVsPeakBwSemantic : String = "Separate avg_bw (vdisplay*fps) from peak_bw (vtotal*fps) for VFP-extended Video Mode";
-        attribute portingFeasibility : String = "High — P0-a verified 6/7 modes; P0-b separates avg_bw/peak_bw to unlock DDR < 1708 MHz";
+        attribute portingFeasibility : String = "High — P0-a (c55e0efd5068) & P0-b (99dc1281b2d4) verified 6/6 static + 3/3 dynamic 0 underrun; avg_bw down to 1.21 GB/s @ 30Hz (idle power -12%..-35%), exposing secondary non-DPU 1708 MHz DDR floor (dwc3-qcom USB runtime-suspend)";
     }
 
     /* ==================== 3. Thermal FPS & CABC / Backlight Policy Module ==================== */
