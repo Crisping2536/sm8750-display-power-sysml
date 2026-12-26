@@ -1,0 +1,180 @@
+package AndroidPortingReferenceModules {
+    doc /*
+     * Module 5: Porting-Oriented Detailed Subsystem Models (Grounded in Tablet Android Files).
+     *
+     * 以“向 Ubuntu 主线 Linux (drm/msm + panel-novatek-nt36536 + KWin) 移植”为目标，
+     * 对平板 Android 分区实测可读的 4 个核心模块做参数级细化建模：
+     *   1. XN242_P_D_A0024_vid 7 档 DFPS H/V Porch 时序表（提取自 dtbo_a）
+     *   2. SDE Core Perf / DPU12 带宽与时钟模块（提取自 vendor_dlkm_a/msm_drm.ko + vendor/etc/display/DPU12__.xml）
+     *   3. 温控阶梯降刷与 CABC/KTZ8868 模块（提取自 vendor/etc/display/thermallevel_to_fps.xml + dtbo_a）
+     *   4. OPLUS/QTI 用户态控制面与移植接口契约（提取自 odm/etc/init/hw/init.oplus.display.rc + vendor/etc/perf/）
+     */
+
+    private import ScalarValues::*;
+    private import StandardViewDefinitions::*;
+
+    /* ==================== 1. XN242 7-Mode DFPS Timing Table (dtbo_a) ==================== */
+
+    part def DsiVideoTimingMode {
+        doc /* 单路 DSI Video Mode 刷新率时序条目（双路横向拼接：totalWidth = perLinkWidth * 2 = 3392） */
+        attribute fpsHz : Integer;
+        attribute perLinkWidth : Integer = 1696;
+        attribute height : Integer = 2400;
+        attribute hfp : Integer;
+        attribute hbp : Integer;
+        attribute hpw : Integer;
+        attribute vfp : Integer;
+        attribute vbp : Integer;
+        attribute vpw : Integer = 2;
+        attribute bitclkHz : Integer = 1362553947;
+        attribute porchFamily : String;
+    }
+
+    part def Xn242DfpsTimingBank {
+        doc /* 提取自 dtbo_a qcom,mdss_dsi_panel_XN242_P_D_A0024_vid 的 7 档完整 DFPS 时序参数 */
+        attribute updateMode : String = "dfps_immediate_porch_mode_both_hv_porch";
+        attribute dscVersion : String = "1.2 (0x12)";
+        attribute dscBpp : Integer = 8;
+        attribute dscSliceWidth : Integer = 848;
+        attribute dscSliceHeight : Integer = 20;
+        attribute cestaHwSleepDisabled : Boolean = true;
+
+        /* Family A: 120 / 60 / 30 Hz — 完全相同的 H-porch (50/64/32) 与 VBP (230)，仅扩展 VFP！最适合优先移植到 Linux！ */
+        part mode120Hz : DsiVideoTimingMode {
+            attribute :>> fpsHz = 120;
+            attribute :>> hfp = 50;
+            attribute :>> hbp = 64;
+            attribute :>> hpw = 32;
+            attribute :>> vfp = 26;
+            attribute :>> vbp = 230;
+            attribute :>> porchFamily = "FamilyA_120_60_30_PureVfp";
+        }
+        part mode60Hz : DsiVideoTimingMode {
+            attribute :>> fpsHz = 60;
+            attribute :>> hfp = 50;
+            attribute :>> hbp = 64;
+            attribute :>> hpw = 32;
+            attribute :>> vfp = 2684;
+            attribute :>> vbp = 230;
+            attribute :>> porchFamily = "FamilyA_120_60_30_PureVfp";
+        }
+        part mode30Hz : DsiVideoTimingMode {
+            attribute :>> fpsHz = 30;
+            attribute :>> hfp = 50;
+            attribute :>> hbp = 64;
+            attribute :>> hpw = 32;
+            attribute :>> vfp = 8000;
+            attribute :>> vbp = 230;
+            attribute :>> porchFamily = "FamilyA_120_60_30_PureVfp";
+        }
+
+        /* Family B: 90 / 50 / 48 Hz — 完全相同的 H-porch (210/160/80) 与 VBP (52)，仅扩展 VFP */
+        part mode90Hz : DsiVideoTimingMode {
+            attribute :>> fpsHz = 90;
+            attribute :>> hfp = 210;
+            attribute :>> hbp = 160;
+            attribute :>> hpw = 80;
+            attribute :>> vfp = 26;
+            attribute :>> vbp = 52;
+            attribute :>> porchFamily = "FamilyB_90_50_48_PureVfp";
+        }
+        part mode50Hz : DsiVideoTimingMode {
+            attribute :>> fpsHz = 50;
+            attribute :>> hfp = 210;
+            attribute :>> hbp = 160;
+            attribute :>> hpw = 80;
+            attribute :>> vfp = 2010;
+            attribute :>> vbp = 52;
+            attribute :>> porchFamily = "FamilyB_90_50_48_PureVfp";
+        }
+        part mode48Hz : DsiVideoTimingMode {
+            attribute :>> fpsHz = 48;
+            attribute :>> hfp = 210;
+            attribute :>> hbp = 160;
+            attribute :>> hpw = 80;
+            attribute :>> vfp = 2196;
+            attribute :>> vbp = 52;
+            attribute :>> porchFamily = "FamilyB_90_50_48_PureVfp";
+        }
+
+        /* Family C: 144 Hz — 独立紧凑 H/V Porch */
+        part mode144Hz : DsiVideoTimingMode {
+            attribute :>> fpsHz = 144;
+            attribute :>> hfp = 34;
+            attribute :>> hbp = 20;
+            attribute :>> hpw = 16;
+            attribute :>> vfp = 26;
+            attribute :>> vbp = 52;
+            attribute :>> porchFamily = "FamilyC_144_TightPorch";
+        }
+    }
+
+    /* ==================== 2. SDE Core Perf & DPU12 Bandwidth Module ==================== */
+
+    part def SdeCorePerfPortingModule {
+        doc /*
+         * 提取自 vendor_dlkm_a/lib/modules/msm_drm.ko (sde_core_perf_* 16 符号, sde_power_* 20 符号, sde_cesta_* 32 符号)
+         * 及 vendor/etc/display/DPU12__.xml。
+         * 移植要点：主线 drm/msm 已具备同源 dpu_core_perf_crtc_update / dpu_core_perf_crtc_release_bw，
+         * 缺失的是 Video Mode 动态降刷触发的带宽重算、UIDLE 空闲降耗与 LLCC 缓存配额更新。
+         */
+        attribute kernelModulePath : String = "vendor_dlkm_a/lib/modules/msm_drm.ko";
+        attribute sdeSymbolCount : Integer = 1428;
+        attribute vidEncoderSymCount : Integer = 43;
+        attribute corePerfSymCount : Integer = 16;
+        attribute cestaSymCount : Integer = 32;
+        attribute oplusDisplaySymCount : Integer = 193;
+        attribute dpuConfigXml : String = "vendor/etc/display/DPU12__.xml";
+        attribute portingFeasibility : String = "High — mainline drm/msm shares DPU12 lineage; prioritize VFP-based mode switch + BW recalculation";
+    }
+
+    /* ==================== 3. Thermal FPS & CABC / Backlight Policy Module ==================== */
+
+    part def ThermalAndCabcPortingModule {
+        doc /*
+         * 提取自 vendor/etc/display/thermallevel_to_fps.xml 与 dtbo_a KTZ8868/CABC 节点。
+         * 移植要点：Linux 侧已有 erhai-thermal 闭环机身温控（/etc/erhai/thermal.conf），
+         * 可直接接入刷新率封顶策略（120 -> 90 -> 60 Hz）并通过 panel-novatek-nt36536 暴露 CABC 模式切换。
+         */
+        attribute thermalMapSource : String = "vendor/etc/display/thermallevel_to_fps.xml";
+        attribute level1To2MaxHz : Integer = 144;
+        attribute level3To4MaxHz : Integer = 120;
+        attribute level5To7MaxHz : Integer = 90;
+        attribute level8To10MaxHz : Integer = 60;
+        attribute backlightIc : String = "KTZ8868 (min=2, max=2047, inverted-dbv)";
+        attribute cabcModes : String = "off, ui, still_image, video (dsi_lp_mode)";
+        attribute portingFeasibility : String = "Very High — direct userspace/panel-driver addition";
+    }
+
+    /* ==================== 4. Userspace Power/Perf Integration Module ==================== */
+
+    part def UserspacePowerHintPortingModule {
+        doc /*
+         * 提取自 vendor/etc/powerhint.xml (49.8KB), vendor/etc/perf/perfboostsconfig.xml,
+         * vendor/bin/init.kernel.post_boot-sun_default_6_2.sh 与 odm/etc/init/hw/init.oplus.display.rc。
+         * 移植要点：在 Linux 上用输入事件驱动的瞬时 CPU boost（替代 erhai-balanced 锁死 1785/1689 MHz 底频），
+         * 并配合 KWin/Wayland 刷新率切换与 YUV Overlay 修复。
+         */
+        attribute postBootScript : String = "vendor/bin/init.kernel.post_boot-sun_default_6_2.sh";
+        attribute powerHintXml : String = "vendor/etc/powerhint.xml";
+        attribute perfBoostXml : String = "vendor/etc/perf/perfboostsconfig.xml";
+        attribute oplusDisplayRc : String = "odm/etc/init/hw/init.oplus.display.rc";
+        attribute portingFeasibility : String = "High — decouple CPU idle floor from interactive boost via input-boost daemon";
+    }
+
+    /* ==================== Porting Reference Assembly ==================== */
+
+    part androidPortingReference {
+        part xn242Timings : Xn242DfpsTimingBank;
+        part sdeCorePerf : SdeCorePerfPortingModule;
+        part thermalCabc : ThermalAndCabcPortingModule;
+        part userspaceHints : UserspacePowerHintPortingModule;
+    }
+
+    /* ==================== Spec42 Views ==================== */
+
+    view portingModulesOverview : GeneralView {
+        doc /* 面向 Linux 移植的 Android 四大核心参考模块与参数总览图 */
+        expose AndroidPortingReferenceModules::**;
+    }
+}

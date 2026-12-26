@@ -1,211 +1,254 @@
 package DisplayPowerBehaviorAndStateMachine {
     doc /*
-     * Module 4: Dynamic Behavior — idle_pc State Machine & Causal Action Flows.
-     * INCOSE 5th Ed / ISO 15288: Behavioral Modeling (State Transition & Activity Flows).
+     * Module 4: Dynamic Behavior — Android Video Mode Display Power State Machine & Action Flows.
      *
-     * 精确刻画安卓 SM8750 Command Mode 显示子系统的三个核心动态行为：
-     *   1. idle_pc 五态闭环状态机（ActiveScanout <-> PanelSelfRefreshCollapsed）。
-     *   2. 进入休眠（Idle Collapse）六步因果链：停 TE Kickoff -> GRAM 自刷新 -> DSI ULPS -> 撤 ICC 票 -> GDSC 断电 -> DDR 降频。
-     *   3. 瞬时唤醒（Wake Restore）与无缝动态切频（Seamless DFPS）动作流。
+     * 基于实测 XN242 Video Mode 面板修正后的 5 态闭环（无 Command Mode PSR/idle_pc，核心为 Porch DFPS 降刷 + 熄屏断电）：
+     *   1. activeHighHz            : 120 / 144 Hz 交互高刷态
+     *   2. dfpsLowHzPorchExtended  : 30 / 48 / 50 / 60 Hz Porch 扩展低刷节能态
+     *   3. thermalThrottledHz      : 温控封顶态（thermallevel_to_fps: 120 -> 90 -> 60 Hz）
+     *   4. dpmsBlankCollapsed      : 熄屏断电态（停扫、撤 ICC 票、MDSS GDSC 断电）
+     *   5. suspendS2Idle           : 整机休眠态（DDR LPM 0xd4）
      */
 
     private import ScalarValues::*;
     private import StandardViewDefinitions::*;
 
-    /* ==================== Trigger Events / Signals ==================== */
+    /* ==================== Trigger Events ==================== */
 
-    attribute def IdleTimerExpiredEvent {
-        doc /* 屏幕画面静止超过 Idle Timer 阈值（70–1000 ms） */
+    attribute def ContentIdleOrLowFpsEvent {
+        doc /* 触控静止超时或前台切换为 24/30/48/50/60fps 视频/阅读内容 */
     }
 
-    attribute def IdleCollapseCompletedEvent {
-        doc /* DSI ULPS、ICC 带宽清零与 MDSS GDSC 断电全部完成 */
+    attribute def TouchOrHighFpsBoostEvent {
+        doc /* NT36536 触控中断或高帧率动画提交 */
     }
 
-    attribute def TouchOrCommitArrivedEvent {
-        doc /* 用户触控屏幕或 SurfaceFlinger 提交新帧（atomic commit） */
+    attribute def ThermalGearExceededEvent {
+        doc /* 整机温控等级上升触发 thermallevel_to_fps.xml 降刷上限 */
     }
 
-    attribute def WakeFirstFrameDoneEvent {
-        doc /* MDSS 恢复供电、退出 ULPS 并在下一个 TE 脉冲完成首帧 Kickoff */
+    attribute def ThermalRecoveredEvent {
+        doc /* 机身温度回落，解除温控帧率封顶 */
     }
 
-    /* ==================== 1. idle_pc State Machine ==================== */
-
-    state def IdlePowerCollapseStateMachine {
-        doc /* 高通 SDE (sde_encoder_phys_cmd) Idle Power Collapse 五态闭环状态机 */
-
-        entry; then activeScanout;
-
-        state activeScanout {
-            doc /* 活跃扫描态：按当前 DFPS 刷新率在 TE 脉冲向面板 GRAM 推帧，DPU 持有 core_clk 与 ~5.5–6.0 GB/s ICC 带宽票，DDR >= 1708 MHz。 */
-        }
-
-        state idleTimerPending {
-            doc /* 空闲计时态：无新图层提交，HWC 启动 Idle Timer 并准备将多图层合并为单层。 */
-        }
-
-        state enteringIdlePc {
-            doc /* 进入休眠态：停止 TE Kickoff -> 面板切入 GRAM 自刷新 -> DSI 进 ULPS 关 PHY/PLL -> 撤 core_clk 与 ICC 票 -> MDSS GDSC 断电。 */
-        }
-
-        state panelSelfRefreshCollapsed {
-            doc /* 深度自刷新断电态（idle_pc）：MDSS/DPU 断电、DSI 处于 ULPS、显示 ICC 票为 0、LPDDR5X 回落至 200/547 MHz 或 LPM，面板靠 GRAM 维持画面。 */
-        }
-
-        state wakingFromIdlePc {
-            doc /* 瞬时唤醒态（< 8.33 ms）：MDSS GDSC 重新上电 -> 拉起时钟与 ICC 带宽票 -> DSI 退出 ULPS -> 对齐下一个 TE 脉冲发送首帧。 */
-        }
-
-        transition activeToPending
-            first activeScanout
-            accept IdleTimerExpiredEvent
-            then idleTimerPending;
-
-        transition pendingCancelledByCommit
-            first idleTimerPending
-            accept TouchOrCommitArrivedEvent
-            then activeScanout;
-
-        transition pendingToEntering
-            first idleTimerPending
-            accept IdleTimerExpiredEvent
-            then enteringIdlePc;
-
-        transition enteringToCollapsed
-            first enteringIdlePc
-            accept IdleCollapseCompletedEvent
-            then panelSelfRefreshCollapsed;
-
-        transition collapsedToWaking
-            first panelSelfRefreshCollapsed
-            accept TouchOrCommitArrivedEvent
-            then wakingFromIdlePc;
-
-        transition wakingToActive
-            first wakingFromIdlePc
-            accept WakeFirstFrameDoneEvent
-            then activeScanout;
+    attribute def ScreenBlankEvent {
+        doc /* 息屏/DPMS 关闭指令 */
     }
 
-    /* ==================== 2. Idle Collapse Action Flow ==================== */
+    attribute def ScreenWakeEvent {
+        doc /* 按键/触控亮屏唤醒指令 */
+    }
 
-    action def IdleCollapseSequence {
-        doc /* 进入休眠（Idle 路径）端到端动作流：从静止判定到 DDR 释放 */
+    attribute def SystemSuspendEvent {
+        doc /* 系统进入整机挂起（s2idle / LPM） */
+    }
 
-        action detectStaticFrame {
-            doc /* Step 1: HWC/SDM 检测到无新帧提交超过阈值，合并单层并通知内核空闲 */
+    attribute def SystemResumeEvent {
+        doc /* 系统从挂起恢复 */
+    }
+
+    /* ==================== 1. Video Mode Display Power State Machine ==================== */
+
+    state def VideoModeDisplayPowerStateMachine {
+        doc /* Android SM8750 + XN242 Video Mode 显示功耗五态闭环状态机 */
+
+        entry; then activeHighHz;
+
+        state activeHighHz {
+            doc /* 交互高刷态（120/144 Hz, VFP=26）：全速扫描，DPU ICC 票 ~5.98 GB/s，DDR >= 1708 MHz。 */
         }
-        action stopTeKickoff {
-            doc /* Step 2: sde_encoder_phys_cmd 停止响应 TE 脉冲发起帧传输，面板由片上 GRAM 接管自刷新 */
+
+        state dfpsLowHzPorchExtended {
+            doc /* Porch 扩展低刷节能态（30/48/50/60 Hz, VFP 扩至 2010–8000）：恒定 1.3626 GHz bitclk 无闪烁切换，同步下调 MDP 时钟与 ICC 带宽票。 */
         }
-        action enterDsiUlpsAndGatePhy {
-            doc /* Step 3: 双路 MIPI-DSI 切入 ULPS 超低功耗态并关闭 DSI PHY/PLL */
+
+        state thermalThrottledHz {
+            doc /* 温控封顶态：依据 thermallevel_to_fps.xml 将最高刷新率钳位至 90 或 60 Hz 并配合 CABC 降背光功耗。 */
         }
-        action releaseDpuClkAndIccVote {
-            doc /* Step 4: 撤销 DPU core_clk 请求并将向 RPMh/ICC 申请的显示带宽投票清零 */
+
+        state dpmsBlankCollapsed {
+            doc /* 熄屏断电态：停止 Video Mode 时序、关 KTZ8868 背光、撤除全部 ICC 带宽票（0 kB/s）、MDSS GDSC 断电。 */
         }
-        action collapseMdssGdsc {
-            doc /* Step 5: 通过 pm_runtime_put 关闭 MDSS/DPU GDSC 电源域 */
+
+        state suspendS2Idle {
+            doc /* 整机休眠态：显示子系统完全断电，LPDDR5X 稳定驻留 LPM 0xd4。 */
         }
-        action releaseDdrFrequency {
-            doc /* Step 6: LPDDR5X 摆脱 1708 MHz 带宽托底，回落至 200/547 MHz 或进入 LPM 自刷新 */
+
+        transition highToLowDfps
+            first activeHighHz
+            accept ContentIdleOrLowFpsEvent
+            then dfpsLowHzPorchExtended;
+
+        transition lowDfpsToHigh
+            first dfpsLowHzPorchExtended
+            accept TouchOrHighFpsBoostEvent
+            then activeHighHz;
+
+        transition highToThermal
+            first activeHighHz
+            accept ThermalGearExceededEvent
+            then thermalThrottledHz;
+
+        transition thermalToHigh
+            first thermalThrottledHz
+            accept ThermalRecoveredEvent
+            then activeHighHz;
+
+        transition highToBlank
+            first activeHighHz
+            accept ScreenBlankEvent
+            then dpmsBlankCollapsed;
+
+        transition lowDfpsToBlank
+            first dfpsLowHzPorchExtended
+            accept ScreenBlankEvent
+            then dpmsBlankCollapsed;
+
+        transition blankToHigh
+            first dpmsBlankCollapsed
+            accept ScreenWakeEvent
+            then activeHighHz;
+
+        transition blankToSuspend
+            first dpmsBlankCollapsed
+            accept SystemSuspendEvent
+            then suspendS2Idle;
+
+        transition suspendToBlank
+            first suspendS2Idle
+            accept SystemResumeEvent
+            then dpmsBlankCollapsed;
+    }
+
+    /* ==================== 2. Seamless H/V Porch DFPS Action Flow ==================== */
+
+    action def SeamlessHvPorchDfpsFlow {
+        doc /* 动作流 1：无闪烁 H/V Porch DFPS 切频（120 -> 60 -> 30 Hz 或 90 -> 50 -> 48 Hz） */
+
+        action arbitrateTargetFps {
+            doc /* Step 1: DisplayModeDirector 融合触控空闲与内容帧率，选定目标档位（30/48/50/60/90/120/144 Hz） */
+        }
+        action dispatchDfpsToSde {
+            doc /* Step 2: QTI HWC/SDM 通过 DRM atomic commit 下发新刷新率而不触发完整 modeset 熄屏 */
+        }
+        action programHvPorchAtVblank {
+            doc /* Step 3: sde_encoder_phys_vid 在 VBlank 窗口原子更新 VFP/HFP（如 120Hz VFP=26 -> 60Hz VFP=2684 -> 30Hz VFP=8000），DSI PLL 保持 1.3626 GHz 不断链 */
+        }
+        action scaleDpuClkAndIccBw {
+            doc /* Step 4: sde_core_perf_crtc_update 按新刷新率重算 MDP 时钟、ICC 带宽、UIDLE 与 LLCC 配额，释放 DDR 频点 */
         }
 
         first start;
-        then detectStaticFrame;
-        then stopTeKickoff;
-        then enterDsiUlpsAndGatePhy;
-        then releaseDpuClkAndIccVote;
-        then collapseMdssGdsc;
-        then releaseDdrFrequency;
+        then arbitrateTargetFps;
+        then dispatchDfpsToSde;
+        then programHvPorchAtVblank;
+        then scaleDpuClkAndIccBw;
         then done;
     }
 
-    /* ==================== 3. Instant Wake Action Flow ==================== */
+    /* ==================== 3. Zero-Copy UBWC YUV Video Overlay Flow ==================== */
 
-    action def WakeRestoreSequence {
-        doc /* 瞬时唤醒（Wake 路径）动作流：单帧周期内无感恢复显示 */
+    action def VideoZeroCopyOverlayFlow {
+        doc /* 动作流 2：端到端 UBWC YUV -> DPU ViG Overlay 零拷贝视频播放 */
 
-        action receiveWakeEvent {
-            doc /* Step 1: 捕获触控中断或 SurfaceFlinger 新帧 atomic commit */
+        action decodeUbwcYuvFrame {
+            doc /* Step 1: msm_video (Iris VPU) 硬件解码输出 UBWC 压缩 YUV DMA-BUF */
         }
-        action powerOnMdssGdsc {
-            doc /* Step 2: pm_runtime_get 重新为 MDSS/DPU GDSC 上电 */
+        action assignVigOverlayPlane {
+            doc /* Step 2: SurfaceFlinger + HWC/SDM 将 YUV 缓冲直接绑定至 DPU ViG 平面，绕过 GPU 渲染 */
         }
-        action restoreClkAndIccVote {
-            doc /* Step 3: 恢复 DPU core_clk 与满足当前刷新率所需的 ICC 内存带宽投票 */
+        action matchVideoRefreshRate {
+            doc /* Step 3: DisplayModeDirector 将面板 DFPS 切换至视频整数倍帧率（48/50/60/30 Hz）并启用 CABC Video 模式 */
         }
-        action exitDsiUlps {
-            doc /* Step 4: 重启 DSI PHY/PLL 并控制双路 MIPI-DSI 退出 ULPS */
-        }
-        action alignTeAndKickoffFrame {
-            doc /* Step 5: 对齐下一个面板 TE 同步脉冲，将新帧压入面板 GRAM 完成无撕裂输出 */
+        action directScanoutToPanel {
+            doc /* Step 4: DPU ViG 硬件完成 CSC 与缩放，经 DSC 1.2 压缩直出双路 DSI */
         }
 
         first start;
-        then receiveWakeEvent;
-        then powerOnMdssGdsc;
-        then restoreClkAndIccVote;
-        then exitDsiUlps;
-        then alignTeAndKickoffFrame;
+        then decodeUbwcYuvFrame;
+        then assignVigOverlayPlane;
+        then matchVideoRefreshRate;
+        then directScanoutToPanel;
         then done;
     }
 
-    /* ==================== 4. Seamless DFPS / VRR Action Flow ==================== */
+    /* ==================== 4. Thermal Step-Down & CABC Flow ==================== */
 
-    action def SeamlessDfpsSwitchSequence {
-        doc /* 动态降刷（DFPS / VRR）无闪烁切频动作流 */
+    action def ThermalAndCabcFlow {
+        doc /* 动作流 3：温控阶梯限刷与 CABC 背光联动 */
 
-        action evaluateContentAndTouch {
-            doc /* Step 1: DisplayModeDirector 结合触控状态、视频帧率（24/30/60fps）与应用投票决策目标刷新率 */
+        action readThermalLevel {
+            doc /* Step 1: Thermal HAL 评估机身温度并映射至 Level 1–10 */
         }
-        action dispatchDfpsToHwc {
-            doc /* Step 2: 通过 HWC/SDM 向内核 SDE 下发无闪烁切频指令（不触发完整 modeset 黑屏） */
+        action lookupFpsCapTable {
+            doc /* Step 2: 查询 vendor/etc/display/thermallevel_to_fps.xml（L1-2:144, L3-4:120, L5-7:90, L8-10:60 Hz） */
         }
-        action sendDcsInTeWindow {
-            doc /* Step 3: 驱动在 TE 消隐间隙通过 DSI 下发私有 DCS 命令修改面板 DDIC 内部刷新周期 */
-        }
-        action updateDpuAndIccBudget {
-            doc /* Step 4: 按新刷新率档位同步调整 DPU core_clk 与显示带宽预算 */
+        action applyFpsCapAndCabc {
+            doc /* Step 3: 钳位 DisplayModeDirector 上限，同时经 oplus_display 下发 DSI LP CABC 命令与背光上限 */
         }
 
         first start;
-        then evaluateContentAndTouch;
-        then dispatchDfpsToHwc;
-        then sendDcsInTeWindow;
-        then updateDpuAndIccBudget;
+        then readThermalLevel;
+        then lookupFpsCapTable;
+        then applyFpsCapAndCabc;
+        then done;
+    }
+
+    /* ==================== 5. DPMS Blank & Suspend Collapse Flow ==================== */
+
+    action def DpmsBlankCollapseFlow {
+        doc /* 动作流 4：熄屏与整机休眠的显示电源彻底关断 */
+
+        action disableBacklightAndPanel {
+            doc /* Step 1: 关闭 KTZ8868 背光并发送面板 DSI LP off 命令 */
+        }
+        action stopVideoTimingAndDsiPhy {
+            doc /* Step 2: sde_encoder_phys_vid 停止 Video Mode 时序发生器，关闭双路 DSI PHY/PLL */
+        }
+        action releaseAllDpuBwAndGdsc {
+            doc /* Step 3: sde_core_perf_crtc_release_bw 清零 ICC 带宽票并关闭 MDSS GDSC */
+        }
+        action enterDdrLpm {
+            doc /* Step 4: 整机无其他高票阻塞时 LPDDR5X 进入 200 MHz 或 LPM 0xd4 */
+        }
+
+        first start;
+        then disableBacklightAndPanel;
+        then stopVideoTimingAndDsiPhy;
+        then releaseAllDpuBwAndGdsc;
+        then enterDdrLpm;
         then done;
     }
 
     /* ==================== Behavior Instance Container ==================== */
 
     part displayPowerBehaviorModel {
-        state idlePcSm : IdlePowerCollapseStateMachine;
-        action idleCollapse : IdleCollapseSequence;
-        action wakeRestore : WakeRestoreSequence;
-        action seamlessDfps : SeamlessDfpsSwitchSequence;
+        state videoPowerSm : VideoModeDisplayPowerStateMachine;
+        action seamlessDfps : SeamlessHvPorchDfpsFlow;
+        action videoOverlay : VideoZeroCopyOverlayFlow;
+        action thermalCabc : ThermalAndCabcFlow;
+        action dpmsCollapse : DpmsBlankCollapseFlow;
     }
 
     /* ==================== Spec42 Views ==================== */
 
-    view idlePcStatesView : StateTransitionView {
-        doc /* idle_pc 空闲断电五态闭环状态机图 */
-        expose DisplayPowerBehaviorAndStateMachine::IdlePowerCollapseStateMachine::**;
+    view powerStatesView : StateTransitionView {
+        doc /* Android Video Mode 显示功耗五态闭环状态机图 */
+        expose DisplayPowerBehaviorAndStateMachine::VideoModeDisplayPowerStateMachine::**;
     }
 
-    view idleCollapseFlowView : ActionFlowView {
-        doc /* 进入休眠（Idle 路径）六步因果动作流图 */
-        expose DisplayPowerBehaviorAndStateMachine::IdleCollapseSequence::**;
+    view dfpsFlowView : ActionFlowView {
+        doc /* 无缝 H/V Porch DFPS 切频动作流图 */
+        expose DisplayPowerBehaviorAndStateMachine::SeamlessHvPorchDfpsFlow::**;
     }
 
-    view wakeRestoreFlowView : ActionFlowView {
-        doc /* 瞬时唤醒（Wake 路径）动作流图 */
-        expose DisplayPowerBehaviorAndStateMachine::WakeRestoreSequence::**;
+    view videoOverlayFlowView : ActionFlowView {
+        doc /* UBWC YUV -> DPU ViG 零拷贝视频动作流图 */
+        expose DisplayPowerBehaviorAndStateMachine::VideoZeroCopyOverlayFlow::**;
     }
 
-    view dfpsSwitchFlowView : ActionFlowView {
-        doc /* 动态降刷（DFPS / VRR）无闪烁切频动作流图 */
-        expose DisplayPowerBehaviorAndStateMachine::SeamlessDfpsSwitchSequence::**;
+    view dpmsCollapseFlowView : ActionFlowView {
+        doc /* 熄屏与休眠断电动作流图 */
+        expose DisplayPowerBehaviorAndStateMachine::DpmsBlankCollapseFlow::**;
     }
 }

@@ -1,247 +1,260 @@
 package DisplayPowerArchitectureAndICD {
     doc /*
      * Module 3: Four-Layer Logical & Physical Architecture, Typed Conjugated Ports (ICD)
-     * and Requirement Allocation (satisfy).
-     * INCOSE 5th Ed / ISO 15288: System Architecture Definition.
+     * and Requirement Allocation (satisfy) — Android QTI SDE + OPLUS Stack (OPD2413).
      *
-     * 采用共轭端口 (~PortDef) 保证四层之间的数据、同步、时钟与电源流向严格匹配：
-     *   Layer 2 (Android Userspace) -> Layer 3 (Qualcomm SDE Kernel) ->
-     *   Layer 1 (Command Mode Panel) & Layer 4 (SoC Power / ICC / RPMh / DDR)。
+     * 严格对齐四层架构与 5 组共轭端口契约，便于与 sm8750-linux-display-power-sysml 直接逐层对照：
+     *   Layer 1 (PanelHardwareLayer)       : XN242_P_D_A0024_vid Video Mode LCD + DSC 1.2 + KTZ8868 + CABC
+     *   Layer 2 (UserspacePolicyLayer)     : SurfaceFlinger + DisplayModeDirector + QTI HWC/SDM + OPLUS Thermal/Display
+     *   Layer 3 (KernelDisplayDriverLayer) : msm_drm.ko (sde_encoder_phys_vid + sde_core_perf + DPU12 + DualDSI + oplus_display)
+     *   Layer 4 (SocPowerInterconnectLayer): ICC/RPMh Voter + LLCC/UIDLE + MDSS GDSC + LPDDR5X Controller
      */
 
     private import ScalarValues::*;
     private import StandardViewDefinitions::*;
-    private import DisplayPowerRequirements::*;
     private import DisplayPowerRequirements::SR_PANEL_Baseline::*;
     private import DisplayPowerRequirements::SR_POLICY_Baseline::*;
-    private import DisplayPowerRequirements::SR_SDE_Baseline::*;
+    private import DisplayPowerRequirements::SR_DRV_Baseline::*;
     private import DisplayPowerRequirements::SR_POWER_Baseline::*;
 
-    /* ==================== Interface Items (接口传递对象) ==================== */
+    /* ==================== Interface Items (统一接口传递对象) ==================== */
 
     item def AtomicFrameCommit {
-        doc /* 用户态向内核提交的合成帧与图层原子更新请求 */
+        doc /* 用户态向内核提交的合成帧、UBWC YUV/RGB 图层缓冲与属性更新 */
     }
 
-    item def IdleAndRateDirective {
-        doc /* HWC/SDM 下发的目标刷新率（DFPS）与空闲进入/退出指令 */
+    item def RefreshRateAndPowerDirective {
+        doc /* 目标刷新率（144/120/90/60/50/48/30 Hz）、CABC 档位与熄屏/唤醒指令 */
     }
 
-    item def DsiCompressedPacket {
-        doc /* 经 VESA DSC 1.2 压缩后的双路 MIPI-DSI 像素数据包 */
+    item def DsiVideoDscStream {
+        doc /* 双路 4-lane MIPI-DSI Video Mode DSC 1.2 压缩像素流与 H/V Porch 同步包 */
     }
 
-    item def DcsRateControlCmd {
-        doc /* 在 TE 间隙下发给面板 DDIC 的私有 DCS 动态切频命令 */
+    item def DcsLpControlCmd {
+        doc /* DSI LP 模式下发给面板 DDIC 的开关屏与 CABC（off/ui/still/video）DCS 命令 */
     }
 
-    item def DsiUlpsLinkState {
-        doc /* MIPI-DSI 物理链路 ULPS（超低功耗态）进出控制信号 */
-    }
-
-    item def TeSyncPulse {
-        doc /* 面板通过 TE 引脚回报给 SoC 的垂直消隐同步脉冲 */
+    item def BacklightBrightnessCmd {
+        doc /* 发送至外部 KTZ8868 背光 IC 的亮度指令（2–2047, inverted-dbv） */
     }
 
     item def DpuClockVote {
-        doc /* DPU core_clk 与 DSI PHY/PLL 时钟频率投票请求 */
+        doc /* DPU MDP core_clk 与 DSI PHY/Byte/Pixel 时钟频率投票 */
     }
 
     item def IccBandwidthVote {
-        doc /* 向 Interconnect (ICC / RPMh) 提交的显示内存带宽投票（活跃 ~5.5–6.0 GB/s，空闲 0） */
+        doc /* 向 Interconnect (qnm_mdp -> qnm_mnoc_hf -> llcc_mc -> ebi) 提交的显示带宽投票 */
     }
 
     item def GdscPowerRequest {
-        doc /* 通过 pm_runtime 控制的 MDSS/DPU GDSC 电源域开关请求 */
+        doc /* MDSS/DPU GDSC 电源域开关与 UIDLE/LLCC 状态控制请求 */
     }
 
     item def DdrOppControlSignal {
-        doc /* RPMh 聚合后下发至 LPDDR5X 内存控制器的 OPP 频点或 LPM 自刷新指令 */
+        doc /* RPMh 聚合后下发至 LPDDR5X 内存控制器的 OPP 频点或 LPM 0xd4 指令 */
     }
 
-    /* ==================== Typed Ports (接口契约 ICD) ==================== */
+    /* ==================== Typed Ports (5 组对齐共轭端口 ICD) ==================== */
 
-    port def HwcToSdePort {
-        doc /* 用户态 HWC/SDM -> 内核 SDE 的帧提交与刷新率/空闲指令接口 */
+    port def UserspaceToDriverPort {
+        doc /* Layer 2 -> Layer 3：帧提交、Overlay 图层与刷新率/CABC/DPMS 指令接口 */
         out item commit : AtomicFrameCommit;
-        out item directive : IdleAndRateDirective;
+        out item directive : RefreshRateAndPowerDirective;
     }
 
     port def DsiLinkPort {
-        doc /* 内核 DSI Host/PHY -> 面板 DDIC 的双路高速像素流、DCS 命令与 ULPS 状态接口 */
-        out item pixelPacket : DsiCompressedPacket;
-        out item dcsCmd : DcsRateControlCmd;
-        out item ulpsState : DsiUlpsLinkState;
+        doc /* Layer 3 -> Layer 1：双路 4-lane DSI Video Mode DSC 像素流与 LP DCS 命令接口 */
+        out item videoStream : DsiVideoDscStream;
+        out item dcsCmd : DcsLpControlCmd;
     }
 
-    port def TeFeedbackPort {
-        doc /* 面板 TE 引脚 -> 内核 SDE 的垂直同步中断接口 */
-        out item tePulse : TeSyncPulse;
+    port def BacklightControlPort {
+        doc /* Layer 3/2 -> Layer 1：外部 KTZ8868 背光亮度控制接口 */
+        out item blCmd : BacklightBrightnessCmd;
     }
 
     port def PowerVotePort {
-        doc /* 内核 SDE/DPU -> SoC 电源与互联子系统的时钟、ICC 带宽与 GDSC 断电投票接口 */
+        doc /* Layer 3 -> Layer 4：DPU 时钟、ICC 带宽与 GDSC 电源域投票接口 */
         out item clkVote : DpuClockVote;
         out item bwVote : IccBandwidthVote;
         out item gdscReq : GdscPowerRequest;
     }
 
     port def RpmhToDdrPort {
-        doc /* RPMh/ICC 聚合器 -> LPDDR5X 内存控制器的频点与 LPM 控制接口 */
+        doc /* Layer 4 内部：RPMh/ICC 聚合器 -> LPDDR5X 内存控制器的频点与 LPM 控制接口 */
         out item ddrOpp : DdrOppControlSignal;
     }
 
     /* ==================== Layer 2: Android Userspace Policy ==================== */
 
-    part def SurfaceFlinger {
-        doc /* 安卓图形合成器：接收应用图层与视频缓冲并驱动帧提交节奏 */
+    part def SurfaceFlingerCompositor {
+        doc /* Android 图形合成器：接收 App/Media UBWC YUV 与 UI 图层，驱动 VSync 合成节奏 */
+        attribute zeroCopyYuvOverlay : Boolean = true;
     }
 
     part def DisplayModeDirector {
-        doc /* 安卓刷新率仲裁器：综合触控状态、视频帧率（24/30/60fps）与应用投票决策目标 Hz */
+        doc /* Android 刷新率仲裁器：综合触控事件、视频帧率、空闲计时与应用投票，在 7 档 DFPS 间实时决策 */
+        attribute supportedRatesHz : String = "144,120,90,60,50,48,30";
     }
 
     part def QtiHwcSdm {
-        doc /* 高通硬件合成器（HWC / SDM）：执行 Idle Timer 空闲判定、单层合并与无闪烁 DFPS 指令下发 */
-        port toSde : HwcToSdePort;
+        doc /* 高通硬件合成器（HWC / SDM，读 vendor/etc/display/DPU12__.xml）：分配 ViG/DMA 平面并下发无缝 DFPS 与 CABC 指令 */
+        port toDriver : UserspaceToDriverPort;
     }
 
-    part def AndroidUserspacePolicySubsystem {
-        doc /* 第 2 层：用户态策略层（SurfaceFlinger + DisplayModeDirector + QTI HWC/SDM） */
-        part surfaceFlinger : SurfaceFlinger;
-        part modeDirector : DisplayModeDirector;
+    part def OplusThermalAndPowerPolicy {
+        doc /* OPLUS 温控与显示功耗策略（thermallevel_to_fps.xml + odm/etc/custom_power.cfg + powerhint.xml）：按温控等级封顶帧率并协同背光 */
+    }
+
+    part def UserspacePolicyLayer {
+        doc /* 第 2 层：用户态策略层（SurfaceFlinger + DisplayModeDirector + QTI HWC/SDM + OPLUS Thermal/Power） */
+        part compositor : SurfaceFlingerCompositor;
+        part rateDirector : DisplayModeDirector;
         part hwcSdm : QtiHwcSdm;
-        port toSde : HwcToSdePort;
+        part thermalPower : OplusThermalAndPowerPolicy;
+        port toDriver : UserspaceToDriverPort;
     }
 
-    /* ==================== Layer 3: Qualcomm SDE Kernel Subsystem ==================== */
+    /* ==================== Layer 3: Qualcomm SDE Kernel Driver ==================== */
 
-    part def SdeEncoderPhysCmd {
-        doc /* 高通下游 Command Mode 物理编码器：核心 idle_pc 状态机、TE Kickoff 门控与快速唤醒调度 */
-        port fromHwc : ~HwcToSdePort;
-        port fromTe : ~TeFeedbackPort;
+    part def SdeEncoderPhysVid {
+        doc /* 高通 SDE Video Mode 物理编码器（msm_drm.ko, 43 个符号）：执行 dfps_immediate_porch_mode_both_hv_porch 无缝切频与 VBlank 管理 */
+        attribute dfpsMechanism : String = "dfps_immediate_porch_mode_both_hv_porch";
+        attribute cestaHwSleepDisabled : Boolean = true;
+        port fromUserspace : ~UserspaceToDriverPort;
         port toPower : PowerVotePort;
     }
 
-    part def DpuCorePipeline {
-        doc /* DPU 硬件合成与扫描管线（SSPP/LM/DSC 1.2 编码器，120 Hz 时 core_clk ~1.136 GHz / bw ~5.5–6.0 GB/s） */
+    part def SdeCorePerfAndDpu12 {
+        doc /* DPU 12.0 管线与 sde_core_perf（16 个符号）：依据刷新率与图层实时计算 MDP 时钟、ICC 带宽、UIDLE 与 LLCC 缓存配额 */
+        attribute dpuHardwareRev : String = "DPU12 (0xc0000000)";
+        attribute uidleSupported : Boolean = true;
+        attribute llccPerfUpdateSupported : Boolean = true;
     }
 
     part def DualDsiHostAndPhy {
-        doc /* 双路 MIPI-DSI 主机控制器与 7nm PHY/PLL：执行像素推送、DCS 切频发包与 ULPS 进出 */
+        doc /* 双路 4-lane MIPI-DSI 控制器与 7nm PHY（phy 0/1, 1.3626 GHz bitclk, LP11 init, DSC 1.2） */
+        attribute dsiBitclkHz : Integer = 1362553947;
         port toPanel : DsiLinkPort;
     }
 
-    part def QualcommSdeKernelSubsystem {
-        doc /* 第 3 层：内核显示驱动层（sde_encoder_phys_cmd + DPU + Dual-DSI Host/PHY） */
-        part encoderPhysCmd : SdeEncoderPhysCmd;
-        part dpuCore : DpuCorePipeline;
+    part def OplusDisplayKernelExt {
+        doc /* OPLUS 显示内核扩展（msm_drm.ko 内 193 个 oplus_display_* 符号）：驱动 KTZ8868 背光、CABC、ESD 与 /sys/kernel/oplus_display/* */
+        port toBacklight : BacklightControlPort;
+    }
+
+    part def KernelDisplayDriverLayer {
+        doc /* 第 3 层：内核显示驱动层（vendor_dlkm_a/lib/modules/msm_drm.ko, 6.6.89-android15） */
+        part encoderVid : SdeEncoderPhysVid;
+        part corePerfDpu : SdeCorePerfAndDpu12;
         part dualDsiPhy : DualDsiHostAndPhy;
-        port fromHwc : ~HwcToSdePort;
-        port fromTe : ~TeFeedbackPort;
+        part oplusExt : OplusDisplayKernelExt;
+        port fromUserspace : ~UserspaceToDriverPort;
         port toPanel : DsiLinkPort;
+        port toBacklight : BacklightControlPort;
         port toPower : PowerVotePort;
     }
 
-    /* ==================== Layer 1: Command Mode Panel Hardware ==================== */
+    /* ==================== Layer 1: Panel Hardware (Physical Shared Baseline) ==================== */
 
-    part def PanelDdicController {
-        doc /* 面板驱动 IC（如 Novatek NT36536 / CSOT XN242）：解码 DSC 1.2 并响应 DCS 动态切频命令 */
+    part def Xn242VideoModeDdic {
+        doc /* CSOT XN242_P_D_A0024_vid 面板驱动 IC（DSI Video Mode, 无片上 GRAM, 3392x2400, DSC 1.2 8bpp, 支持 7 档 H/V Porch DFPS 与 4 档 CABC） */
+        attribute panelName : String = "XN242 p d dsc video mode panel";
+        attribute hasOnChipGram : Boolean = false;
         port fromDsi : ~DsiLinkPort;
     }
 
-    part def PanelOnChipGram {
-        doc /* 面板片上帧缓存（GRAM）：在 SoC 停止 Kickoff 后自主维持 3392x2400 静态画面刷新 */
+    part def Ktz8868BacklightIc {
+        doc /* 外部 KTZ8868 背光驱动 IC（2–2047 级, inverted-dbv, delay_until_first_frame） */
+        port fromBlCtrl : ~BacklightControlPort;
     }
 
-    part def PanelTeGenerator {
-        doc /* 面板 TE 同步脉冲发生器：通过硬件引脚向 SoC 报告垂直消隐窗口 */
-        port toSde : TeFeedbackPort;
-    }
-
-    part def CommandModePanelSubsystem {
-        doc /* 第 1 层：硬件面板层（MIPI-DSI Command Mode + 片上 GRAM + TE 同步引脚） */
-        part ddic : PanelDdicController;
-        part gram : PanelOnChipGram;
-        part teGen : PanelTeGenerator;
+    part def PanelHardwareLayer {
+        doc /* 第 1 层：物理显示面板层（Android 与 Linux 共用同一块硬件面板） */
+        part ddic : Xn242VideoModeDdic;
+        part backlightIc : Ktz8868BacklightIc;
         port fromDsi : ~DsiLinkPort;
-        port toSde : TeFeedbackPort;
+        port fromBlCtrl : ~BacklightControlPort;
     }
 
     /* ==================== Layer 4: SoC Power & Interconnect ==================== */
 
     part def IccAndRpmhVoter {
-        doc /* Interconnect (ICC) 与 RPMh 硬件投票聚合器：汇总 DPU/CPU/GPU/外设带宽票并驱动 DDR 调频 */
-        port fromSde : ~PowerVotePort;
+        doc /* Interconnect (qnm_mdp -> qnm_mnoc_hf -> llcc_mc -> ebi) 与 RPMh 硬件投票聚合器 */
+        port fromDriver : ~PowerVotePort;
         port toDdr : RpmhToDdrPort;
     }
 
-    part def MdssGdscPowerDomain {
-        doc /* MDSS / DPU 硬件电源域（GDSC）：在 pm_runtime_put 后彻底断电消除静态漏电 */
+    part def MdssGdscAndLlccDomain {
+        doc /* MDSS/DPU GDSC 电源域与 LLCC 显示切片缓存管理 */
     }
 
     part def Lpddr5xController {
-        doc /* LPDDR5X 内存控制器：在显示高带宽票撤除后从 1708 MHz 降至 200/547 MHz 或进入 LPM */
+        doc /* LPDDR5X 内存控制器（200/547/1353/1555/1708/2092/2736/3187/3686/4224/4761 MHz + LPM 0xd4） */
         port fromRpmh : ~RpmhToDdrPort;
     }
 
-    part def SocPowerInterconnectSubsystem {
-        doc /* 第 4 层：SoC 电源与总线投票层（ICC / RPMh / MDSS GDSC / LPDDR5X） */
+    part def SocPowerInterconnectLayer {
+        doc /* 第 4 层：SoC 电源与互联投票层（ICC / RPMh / MDSS GDSC / LLCC / LPDDR5X） */
         part iccRpmh : IccAndRpmhVoter;
-        part mdssGdsc : MdssGdscPowerDomain;
+        part mdssGdscLlcc : MdssGdscAndLlccDomain;
         part ddrCtrl : Lpddr5xController;
-        port fromSde : ~PowerVotePort;
+        port fromDriver : ~PowerVotePort;
     }
 
     /* ==================== System Architecture & Connections ==================== */
 
-    part displayPowerArchitecture {
-        part userspacePolicy : AndroidUserspacePolicySubsystem;
-        part sdeKernel : QualcommSdeKernelSubsystem;
-        part cmdPanel : CommandModePanelSubsystem;
-        part socPower : SocPowerInterconnectSubsystem;
+    part androidDisplayPowerArchitecture {
+        part userspacePolicy : UserspacePolicyLayer;
+        part kernelDriver : KernelDisplayDriverLayer;
+        part panelHw : PanelHardwareLayer;
+        part socPower : SocPowerInterconnectLayer;
 
-        /* 顶层四层互联（严格匹配共轭端口） */
-        connect userspacePolicy.toSde to sdeKernel.fromHwc;
-        connect sdeKernel.toPanel to cmdPanel.fromDsi;
-        connect cmdPanel.toSde to sdeKernel.fromTe;
-        connect sdeKernel.toPower to socPower.fromSde;
+        /* 顶层四层共轭端口互联（与 Linux 伴生模型拓扑完全一致） */
+        connect userspacePolicy.toDriver to kernelDriver.fromUserspace;
+        connect kernelDriver.toPanel to panelHw.fromDsi;
+        connect kernelDriver.toBacklight to panelHw.fromBlCtrl;
+        connect kernelDriver.toPower to socPower.fromDriver;
 
         /* 内部端口直连 */
         connect socPower.iccRpmh.toDdr to socPower.ddrCtrl.fromRpmh;
 
         /* ==================== Requirement Allocations (satisfy) ==================== */
 
-        satisfy requirement srPanel01 : SR_PANEL_01_CommandModeGramRetention by cmdPanel.gram;
-        satisfy requirement srPanel02 : SR_PANEL_02_TeSyncFeedback by cmdPanel.teGen;
-        satisfy requirement srPanel03 : SR_PANEL_03_DcsSeamlessRateSwitch by cmdPanel.ddic;
+        satisfy requirement srPanel01 : SR_PANEL_01_DualDsiVideoModeDsc by panelHw.ddic;
+        satisfy requirement srPanel02 : SR_PANEL_02_ConstantBitclkHvPorchDfps by panelHw.ddic;
+        satisfy requirement srPanel03 : SR_PANEL_03_ExternalKtz8868Backlight by panelHw.backlightIc;
+        satisfy requirement srPanel04 : SR_PANEL_04_CabcContentAdaptiveBacklight by panelHw.ddic;
 
-        satisfy requirement srPolicy01 : SR_POLICY_01_ContentAwareRateVoting by userspacePolicy.modeDirector;
-        satisfy requirement srPolicy02 : SR_POLICY_02_IdleTimerDetection by userspacePolicy.hwcSdm;
+        satisfy requirement srPolicy01 : SR_POLICY_01_ContentAndTouchRateArbitration by userspacePolicy.rateDirector;
+        satisfy requirement srPolicy02 : SR_POLICY_02_ThermalLevelToFpsCap by userspacePolicy.thermalPower;
+        satisfy requirement srPolicy03 : SR_POLICY_03_ZeroCopyOverlayRouting by userspacePolicy.compositor;
 
-        satisfy requirement srSde01 : SR_SDE_01_StopTeKickoffOnIdle by sdeKernel.encoderPhysCmd;
-        satisfy requirement srSde02 : SR_SDE_02_DsiUlpsAndPhyGate by sdeKernel.dualDsiPhy;
-        satisfy requirement srSde03 : SR_SDE_03_FastAtomicWakeRestore by sdeKernel.encoderPhysCmd;
+        satisfy requirement srDrv01 : SR_DRV_01_ImmediateHvPorchUpdate by kernelDriver.encoderVid;
+        satisfy requirement srDrv02 : SR_DRV_02_DynamicCorePerfBwAndClk by kernelDriver.corePerfDpu;
+        satisfy requirement srDrv03 : SR_DRV_03_CestaHwSleepDisabledGuard by kernelDriver.encoderVid;
+        satisfy requirement srDrv04 : SR_DRV_04_OplusPanelFeatureSysfsBridge by kernelDriver.oplusExt;
 
-        satisfy requirement srPower01 : SR_POWER_01_ZeroIccVoteOnIdle by socPower.iccRpmh;
-        satisfy requirement srPower02 : SR_POWER_02_MdssGdscPowerCollapse by socPower.mdssGdsc;
-        satisfy requirement srPower03 : SR_POWER_03_DdrLowFreqRelease by socPower.ddrCtrl;
+        satisfy requirement srPower01 : SR_POWER_01_ScaledIccBwByRefreshRate by socPower.iccRpmh;
+        satisfy requirement srPower02 : SR_POWER_02_BlankZeroBwAndGdscCollapse by socPower.mdssGdscLlcc;
+        satisfy requirement srPower03 : SR_POWER_03_SuspendDdrLpmResidency by socPower.ddrCtrl;
     }
 
     /* ==================== Spec42 Views ==================== */
 
     view architectureStructure : GeneralView {
-        doc /* 四层显示功耗系统结构分解与需求分配总览图 */
+        doc /* Android 四层显示电源架构与需求分配总览图 */
         expose DisplayPowerArchitectureAndICD::**;
     }
 
     view architectureInterconnection : InterconnectionView {
-        doc /* 四层共轭端口互联拓扑与接口契约图 (ICD / IBD) */
-        expose DisplayPowerArchitectureAndICD::displayPowerArchitecture::**;
+        doc /* Android 四层共轭端口互联拓扑图 (ICD / IBD) */
+        expose DisplayPowerArchitectureAndICD::androidDisplayPowerArchitecture::**;
     }
 
     view allocationMatrix : GridView {
-        doc /* 架构组件与子系统需求 satisfy 分配矩阵 */
-        expose DisplayPowerArchitectureAndICD::displayPowerArchitecture::**;
+        doc /* Android 架构组件与子系统需求 satisfy 分配矩阵 */
+        expose DisplayPowerArchitectureAndICD::androidDisplayPowerArchitecture::**;
     }
 }
