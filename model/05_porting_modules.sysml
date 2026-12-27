@@ -174,6 +174,25 @@ package AndroidPortingReferenceModules {
         attribute portingFeasibility : String = "High — decouple CPU idle floor from interactive boost via input-boost daemon";
     }
 
+    /* ==================== 5. P0-b2 Hardware DDR Floor & CESTA Constraint ==================== */
+
+    part def PcieCestaDdrFloorConstraint {
+        doc /*
+         * 2026-12-27 OPD2413 (erhai / SM8750) P0-b2 实机隔离验证结论：
+         *   1. disp_cc_mdss_mdp_clk 改为 clk_branch2_ops 后，息屏 enable_count=0 无异常；
+         *      a600000.usb 设为 auto 可正常 suspended (usb-ddr=0/0) 且热插拔恢复正常。
+         *   2. 息屏 1708 MHz DDR 底频的唯一主线锁定源为 1c00000.pcie (WCN7850 Wi-Fi)，
+         *      其通过 use_pm_opp (dev_pm_opp_set_opp) 投票 1,969,000 kB/s (opp:16000000)。
+         *   3. 解绑 Wi-Fi 并将 opp 置 NULL (0) 后，实机 ddr_stats 首次复现 200 MHz (1.16s)、
+         *      547 MHz (1.05s) 与 1353 MHz (1.69s) 驻留；但 Wi-Fi 活跃期不可降投（需硬件
+         *      ebi_pcie_crm_hw_0 + CESTA 自动切换，否则触发 AER Link Down / PS_HOLD 复位）。
+         */
+        attribute pcieFloorKbps : Integer = 1969000;
+        attribute verifiedSubFloorMhz : String = "200 / 547 / 1353 MHz (isolated Wi-Fi unbound)";
+        attribute androidHardwareMechanism : String = "ebi_pcie_crm_hw_0 + CESTA hardware vote switching";
+        attribute dailyKernelPolicy : String = "Keep 1969000 kB/s until CRM-HW/CESTA lands; merge disp_cc_mdss_mdp_clk clk_branch2_ops";
+    }
+
     /* ==================== Porting Reference Assembly ==================== */
 
     part androidPortingReference {
@@ -181,6 +200,7 @@ package AndroidPortingReferenceModules {
         part sdeCorePerf : SdeCorePerfPortingModule;
         part thermalCabc : ThermalAndCabcPortingModule;
         part userspaceHints : UserspacePowerHintPortingModule;
+        part pcieDdrFloor : PcieCestaDdrFloorConstraint;
     }
 
     /* ==================== Spec42 Views ==================== */
